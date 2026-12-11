@@ -23,7 +23,7 @@ rm -rf learn-terraform-modules
 git clone https://github.com/hashicorp/learn-terraform-modules.git
 cd learn-terraform-modules
 
-# 2. Configure BOTH modules in main.tf (Registry simple_bucket + Local gcs-static-website-bucket)
+# 2. Configure main.tf with both the Registry simple_bucket module and local website module
 cat << 'EOF' > main.tf
 provider "google" {
   project = var.project_id
@@ -176,8 +176,17 @@ output "bucket" {
 }
 EOF
 
-# 5. Initialize and apply both modules
+# 5. Initialize Terraform and import any pre-existing buckets before applying
 /usr/bin/terraform init -upgrade
+
+if gcloud storage buckets describe "gs://${PROJECT_ID}-bucket" >/dev/null 2>&1; then
+  /usr/bin/terraform import module.gcs-bucket.google_storage_bucket.bucket "${PROJECT_ID}-bucket" || true
+fi
+
+if gcloud storage buckets describe "gs://${PROJECT_ID}-website" >/dev/null 2>&1; then
+  /usr/bin/terraform import module.gcs-static-website-bucket.google_storage_bucket.bucket "${PROJECT_ID}-website" || true
+fi
+
 /usr/bin/terraform apply -auto-approve
 
 # 6. Upload static website files and make them publicly readable
