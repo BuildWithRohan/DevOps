@@ -8,7 +8,7 @@ if [ -z "$REGION" ]; then
   export REGION="us-central1"
 fi
 
-echo "Project: $PROJECT_ID | Region: $REGION"
+echo "Project: $PROJECT_ID \vert{} Region:$REGION"
 
 # 0. Install Terraform if the real binary is not present
 if ! terraform version >/dev/null 2>&1; then
@@ -173,17 +173,4 @@ EOF
 
 # 5. Initialize and apply the module configuration
 terraform init
-terraform apply -auto-approve
-
-# 6. Upload static website files and make them publicly readable
-cd ~
-curl -sO https://raw.githubusercontent.com/hashicorp/learn-terraform-modules/master/modules/gcs-static-website-bucket/www/index.html
-curl -sO https://raw.githubusercontent.com/hashicorp/learn-terraform-modules/master/modules/gcs-static-website-bucket/www/404.html
-
-gcloud storage cp index.html 404.html "gs://${PROJECT_ID}-website/"
-gcloud storage buckets add-iam-policy-binding "gs://${PROJECT_ID}-website" \
-  --member="allUsers" \
-  --role="roles/storage.objectViewer"
-
-echo "Static website live at: https://storage.cloud.google.com/${PROJECT_ID}-website/index.html"
-echo "Verify all lab progress checkpoints BEFORE running destroy!"
+terraform apply
