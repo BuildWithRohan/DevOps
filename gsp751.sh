@@ -18,26 +18,25 @@ if [ ! -f /usr/bin/terraform ]; then
   sudo apt-get update -qq && sudo apt-get install -y -qq terraform
 fi
 
-# 1. Clone the HashiCorp Learn Terraform Modules repository and remove conflicting terraform.tf
+# 1. Clone the HashiCorp Learn Terraform Modules repository
 rm -rf learn-terraform-modules
 git clone https://github.com/hashicorp/learn-terraform-modules.git
 cd learn-terraform-modules
-rm -f terraform.tf
 
-# 2. Configure the GCS static website module in main.tf
+# 2. Configure BOTH modules in main.tf (Registry simple_bucket + Local gcs-static-website-bucket)
 cat << 'EOF' > main.tf
-terraform {
-  required_providers {
-    google = {
-      source  = "hashicorp/google"
-      version = "~> 5.0"
-    }
-  }
-}
-
 provider "google" {
   project = var.project_id
   region  = var.region
+}
+
+module "gcs-bucket" {
+  source  = "terraform-google-modules/cloud-storage/google//modules/simple_bucket"
+  version = "~> 5.0"
+
+  name       = "${var.project_id}-bucket"
+  project_id = var.project_id
+  location   = "US"
 }
 
 module "gcs-static-website-bucket" {
@@ -74,7 +73,7 @@ variable "region" {
 }
 
 variable "name" {
-  description = "Name of the buckets to create."
+  description = "Name of the website bucket to create."
   type        = string
   default     = "${PROJECT_ID}-website"
 }
@@ -82,7 +81,12 @@ EOF
 
 cat << 'EOF' > outputs.tf
 output "bucket-name" {
-  description = "Bucket names."
+  description = "Registry bucket name."
+  value       = module.gcs-bucket.name
+}
+
+output "website-bucket-name" {
+  description = "Website bucket name."
   value       = module.gcs-static-website-bucket.bucket.name
 }
 EOF
@@ -172,8 +176,8 @@ output "bucket" {
 }
 EOF
 
-# 5. Initialize and apply the module configuration
-/usr/bin/terraform init
+# 5. Initialize and apply both modules
+/usr/bin/terraform init -upgrade
 /usr/bin/terraform apply -auto-approve
 
 # 6. Upload static website files and make them publicly readable
@@ -187,4 +191,4 @@ gcloud storage buckets add-iam-policy-binding "gs://${PROJECT_ID}-website" \
   --role="roles/storage.objectViewer"
 
 echo "Static website live at: https://storage.cloud.google.com/${PROJECT_ID}-website/index.html"
-echo "Verify all lab progress checkpoints BEFORE running destroy!"
+echo "Verify 100/100 score in the lab panel BEFORE running terraform destroy!"
