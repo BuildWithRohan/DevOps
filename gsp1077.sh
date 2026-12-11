@@ -22,6 +22,13 @@ REGION="${ZONE%-*}"
 GIT_SERVER_IP=$(gcloud compute instances describe git-server --zone="$ZONE" --format='get(networkInterfaces[0].accessConfigs[0].natIP)')
 GITEA_URL="http://${GIT_SERVER_IP}:3000"
 
+if timeout 3 bash -c "</dev/tcp/${GIT_SERVER_IP}/2222" 2>/dev/null; then
+  GITEA_SSH_PORT=2222
+else
+  GITEA_SSH_PORT=22
+fi
+GITEA_SSH_ENV_URL="ssh://git@${GIT_SERVER_IP}:${GITEA_SSH_PORT}"
+
 # Default Gitea credentials used by the updated GSP1077 lab (with fallback prompt)
 GITEA_USER="${GITEA_USER:-giteaadmin}"
 GITEA_PASS="${GITEA_PASS:-GiteaPassword123}"
@@ -34,7 +41,7 @@ if ! curl -fsSL -u "${GITEA_USER}:${GITEA_PASS}" "${GITEA_URL}/api/v1/user" >/de
 fi
 
 echo "Project: $PROJECT_ID ($PROJECT_NUMBER)"
-echo "Region:  $REGION | Zone: $ZONE | Gitea: $GITEA_URL ($GITEA_USER)"
+echo "Region:  $REGION | Zone: $ZONE | Gitea: $GITEA_URL (SSH: $GITEA_SSH_PORT)"
 
 gcloud config set compute/region "$REGION" --quiet
 gcloud config set compute/zone "$ZONE" --quiet
@@ -104,54 +111,17 @@ fi
 PUB_KEY=$(cat "$HOME/workingdir/id_rsa.pub")
 curl -fsSL -X POST -u "${GITEA_USER}:${GITEA_PASS}" \
   -H "Content-Type: application/json" \
-  -d "{\"title\":\"cloudbuild-ssh-key\",\"key\":\"${PUB_KEY}\"}" \
+  -d "{\"title\":\"cloudbuild-ssh-key\",\"key\":\"\${PUB_KEY}\"}" \
   "${GITEA_URL}/api/v1/user/keys" >/dev/null 2>&1 || true
 
-# Ensure both Gitea repositories exist
 for REPO in hello-cloudbuild-app hello-cloudbuild-env; do
   curl -fsSL -X POST -u "${GITEA_USER}:${GITEA_PASS}" \
     -H "Content-Type: application/json" \
-    -d "{\"name\":\"${REPO}\",\"private\":false,\"auto_init\":false}" \
+    -d "{\"name\":\"\${REPO}\",\"private\":false,\"auto_init\":false}" \
     "${GITEA_URL}/api/v1/user/repos" >/dev/null 2>&1 || true
 done
 
-# Helper to build dynamic --substitutions string matching variables present in a cloudbuild YAML
-build_subs() {
-  local yaml_file="$1"
-  local full_sha="$2"
-  local short_sha="$3"
-  local branch="$4"
-  python3 - "$yaml_file" "$GIT_SERVER_IP" "$GITEA_USER" "$REGION" "$ZONE" "$full_sha" "$short_sha" "$branch" <<'PYEOF'
-import re, sys
-
-path, ip, user, region, zone, full_sha, short_sha, branch = sys.argv[1:9]
-with open(path, "r") as f:
-    content = f.read()
-
-candidates = {
-    "_GIT_SERVER_IP": ip,
-    "_GITEA_USER": user,
-    "_GITEA_USERNAME": user,
-    "_REGION": region,
-    "_COMPUTE_REGION": region,
-    "_ZONE": zone,
-    "_COMPUTE_ZONE": zone,
-    "_COMMIT_SHA": full_sha,
-    "COMMIT_SHA": full_sha,
-    "SHORT_SHA": short_sha,
-    "BRANCH_NAME": branch,
-}
-
-used = []
-for key, val in candidates.items():
-    if re.search(rf"\$\{\{?{re.escape(key)}\}}?", content):
-        used.append(f"{key}={val}")
-
-print(",".join(used))
-PYEOF
-}
-
-# 5. Checkpoint 2 & 3: Clone/seed hello-cloudbuild-app, push to Gitea main, build image, and run CI pipeline
+# 5. Checkpoint 2 & 3: Prepare hello-cloudbuild-app, build image, and run CI pipeline
 echo "[6/7] Setting up hello-cloudbuild-app, building image, and running CI pipeline..."
 git config --global user.email "$(gcloud config get-value account)"
 git config --global user.name "$GITEA_USER"
@@ -161,32 +131,14 @@ rm -rf "$HOME/hello-cloudbuild-app"
 git clone "$APP_REMOTE" "$HOME/hello-cloudbuild-app" 2>/dev/null || mkdir -p "$HOME/hello-cloudbuild-app"
 cd "$HOME/hello-cloudbuild-app"
 
-if [[ ! -f Dockerfile ]]; then
-  gcloud storage cp -r gs://spls/gsp1077/gke-gitops-tutorial-cloudbuild/* "$HOME/hello-cloudbuild-app/"
-fi
-
-# Replace any static placeholders in Cloud Build configs
-python3 - "$GIT_SERVER_IP" "$GITEA_USER" "$REGION" "$ZONE" <<'PYEOF'
-import glob, sys
-
-ip, user, region, zone = sys.argv[1:5]
-replacements = {
-    "<GIT_SERVER_IP>": ip,
-    "<GITEA_USER>": user,
-    "<GITEA_USERNAME>": user,
-    "YOUR_USERNAME": user,
-    "<USERNAME>": user,
-    "<REGION>": region,
-    "<ZONE>": zone,
-}
-for path in glob.glob("cloudbuild*.yaml"):
-    with open(path, "r") as f:
-        text = f.read()
-    for old, new in replacements.items():
-        text = text.replace(old, new)
-    with open(path, "w") as f:
-        f.write(text)
-PYEOF
+# Ensure all required starter files exist
+mkdir -p "$HOME/.cache/gsp1077-starter"
+gcloud storage cp -r gs://spls/gsp1077/gke-gitops-tutorial-cloudbuild/* "$HOME/.cache/gsp1077-starter/" >/dev/null
+for F in Dockerfile app.py test_app.py kubernetes.yaml.tpl; do
+  if [[ ! -f "$F" && -f "$HOME/.cache/gsp1077-starter/$F" ]]; then
+    cp "$HOME/.cache/gsp1077-starter/$F" .
+  fi
+done
 
 if [[ ! -d .git ]]; then
   git init -b main
@@ -196,26 +148,42 @@ else
   git remote set-url origin "$APP_REMOTE"
 fi
 
+# Checkpoint 2: Build and push initial container image
+SHORT_SHA=$(git rev-parse --short=7 HEAD 2>/dev/null || echo "v1")
+IMAGE_REPO="${REGION}-docker.pkg.dev/${PROJECT_ID}/my-repository/hello-cloudbuild"
+gcloud builds submit --tag="${IMAGE_REPO}:${SHORT_SHA}" .
+
+# Checkpoint 3: Write CI cloudbuild.yaml, push to Gitea main, and submit CI build
+cat <<EOF > cloudbuild.yaml
+steps:
+- id: 'Test'
+  name: 'python:3.11-slim'
+  entrypoint: 'bash'
+  args:
+  - '-c'
+  - |
+    pip install flask
+    if [ -f test_app.py ]; then python test_app.py; fi
+- id: 'Build'
+  name: 'gcr.io/cloud-builders/docker'
+  args: ['build', '-t', '${IMAGE_REPO}:\${_TAG}', '-t', '${IMAGE_REPO}:latest', '.']
+- id: 'Push'
+  name: 'gcr.io/cloud-builders/docker'
+  args: ['push', '--all-tags', '${IMAGE_REPO}']
+substitutions:
+  _TAG: '${SHORT_SHA}'
+options:
+  logging: CLOUD_LOGGING_ONLY
+EOF
+
 git add .
-git commit -m "Trigger CI pipeline" --allow-empty
+git commit -m "Add CI cloudbuild.yaml" --allow-empty
 git push -u origin main --force
 
-FULL_SHA=$(git rev-parse HEAD)
-SHORT_SHA=$(git rev-parse --short=7 HEAD)
+CI_SHA=$(git rev-parse --short=7 HEAD)
+gcloud builds submit --config=cloudbuild.yaml --substitutions="_TAG=${CI_SHA}" .
 
-# Checkpoint 2: Build and push initial container image
-gcloud builds submit \
-  --tag="${REGION}-docker.pkg.dev/${PROJECT_ID}/my-repository/hello-cloudbuild:${SHORT_SHA}" .
-
-# Checkpoint 3: Submit CI pipeline build (cloudbuild.yaml)
-CI_SUBS=$(build_subs "cloudbuild.yaml" "$FULL_SHA" "$SHORT_SHA" "main")
-if [[ -n "$CI_SUBS" ]]; then
-  gcloud builds submit --config=cloudbuild.yaml --substitutions="$CI_SUBS" .
-else
-  gcloud builds submit --config=cloudbuild.yaml .
-fi
-
-# 6. Checkpoint 5: Configure hello-cloudbuild-env (production & candidate) and run CD pipeline
+# 6. Checkpoint 5: Initialize hello-cloudbuild-env (production & candidate) and run CI/CD pipeline
 echo "[7/7] Setting up hello-cloudbuild-env and running CD pipeline..."
 ENV_REMOTE="http://${GITEA_USER}:${GITEA_PASS}@${GIT_SERVER_IP}:3000/${GITEA_USER}/hello-cloudbuild-env.git"
 rm -rf "$HOME/hello-cloudbuild-env"
@@ -230,45 +198,178 @@ else
   git remote set-url origin "$ENV_REMOTE"
 fi
 
-cp "$HOME/hello-cloudbuild-app/cloudbuild-delivery.yaml" ./cloudbuild.yaml
-sed -e "s/GOOGLE_CLOUD_PROJECT/${PROJECT_ID}/g" \
-    -e "s/REGION/${REGION}/g" \
-    -e "s/COMMIT_SHA/${SHORT_SHA}/g" \
-    "$HOME/hello-cloudbuild-app/kubernetes.yaml.tpl" > kubernetes.yaml
+python3 - "$HOME/hello-cloudbuild-app/kubernetes.yaml.tpl" "kubernetes.yaml" "$PROJECT_ID" "$REGION" "$CI_SHA" <<'PYEOF'
+import sys
 
-git add .
-git commit -m "Create cloudbuild.yaml for deployment" --allow-empty
+tpl_path, out_path, project, region, tag = sys.argv[1:6]
+with open(tpl_path, "r") as f:
+    tpl = f.read()
+
+tpl = (
+    tpl.replace("GOOGLE_CLOUD_PROJECT", project)
+    .replace("${PROJECT_ID}", project)
+    .replace("$PROJECT_ID", project)
+    .replace("REGION", region)
+    .replace("${_REGION}", region)
+    .replace("COMMIT_SHA", tag)
+    .replace("${SHORT_SHA}", tag)
+    .replace(f"gcr.io/{project}/hello-cloudbuild", f"{region}-docker.pkg.dev/{project}/my-repository/hello-cloudbuild")
+)
+
+with open(out_path, "w") as f:
+    f.write(tpl)
+PYEOF
+
+# Delivery cloudbuild.yaml: deploy to GKE and promote manifest to production branch in Gitea
+cat <<EOF > cloudbuild.yaml
+steps:
+- id: 'Deploy'
+  name: 'gcr.io/cloud-builders/kubectl'
+  args: ['apply', '-f', 'kubernetes.yaml']
+  env:
+  - 'CLOUDSDK_COMPUTE_ZONE=${ZONE}'
+  - 'CLOUDSDK_CONTAINER_CLUSTER=hello-cloudbuild'
+- id: 'Setup SSH'
+  name: 'gcr.io/cloud-builders/git'
+  secretEnv: ['SSH_KEY']
+  entrypoint: 'bash'
+  args:
+  - '-c'
+  - |
+    mkdir -p /root/.ssh
+    printf '%s\n' "\$\$SSH_KEY" > /root/.ssh/id_github
+    chmod 600 /root/.ssh/id_github
+    cat <<SSHEOF > /root/.ssh/config
+    Host ${GIT_SERVER_IP}
+      HostName ${GIT_SERVER_IP}
+      Port ${GITEA_SSH_PORT}
+      User git
+      IdentityFile /root/.ssh/id_github
+      StrictHostKeyChecking no
+      UserKnownHostsFile /dev/null
+    SSHEOF
+  volumes:
+  - name: 'ssh'
+    path: /root/.ssh
+- id: 'Push to production'
+  name: 'gcr.io/cloud-builders/git'
+  entrypoint: 'bash'
+  args:
+  - '-c'
+  - |
+    git clone ${GITEA_SSH_ENV_URL}/${GITEA_USER}/hello-cloudbuild-env.git env-repo
+    cd env-repo
+    git checkout production 2>/dev/null || git checkout -b production
+    cp /workspace/kubernetes.yaml kubernetes.yaml
+    cp /workspace/cloudbuild.yaml cloudbuild.yaml
+    git config user.email "cloudbuild@gserviceaccount.com"
+    git config user.name "Cloud Build"
+    git add kubernetes.yaml cloudbuild.yaml
+    git commit -m "Deploy image to production" --allow-empty
+    git push origin production --force
+  volumes:
+  - name: 'ssh'
+    path: /root/.ssh
+availableSecrets:
+  secretManager:
+  - versionName: projects/${PROJECT_ID}/secrets/ssh_key_secret/versions/latest
+    env: 'SSH_KEY'
+options:
+  logging: CLOUD_LOGGING_ONLY
+EOF
+
+git add kubernetes.yaml cloudbuild.yaml
+git commit -m "Initialize production environment" --allow-empty
 git checkout -B candidate
 git push -u origin production --force
 git push -u origin candidate --force
 
-# Switch app repo to CD trigger config, push, and submit CI->CD build
+# Update hello-cloudbuild-app/cloudbuild.yaml to trigger CD (update candidate branch in hello-cloudbuild-env)
 cd "$HOME/hello-cloudbuild-app"
-cp cloudbuild-trigger-cd.yaml cloudbuild.yaml
+cat <<EOF > cloudbuild.yaml
+steps:
+- id: 'Test'
+  name: 'python:3.11-slim'
+  entrypoint: 'bash'
+  args:
+  - '-c'
+  - |
+    pip install flask
+    if [ -f test_app.py ]; then python test_app.py; fi
+- id: 'Build'
+  name: 'gcr.io/cloud-builders/docker'
+  args: ['build', '-t', '${IMAGE_REPO}:\${_TAG}', '-t', '${IMAGE_REPO}:latest', '.']
+- id: 'Push'
+  name: 'gcr.io/cloud-builders/docker'
+  args: ['push', '--all-tags', '${IMAGE_REPO}']
+- id: 'Setup SSH'
+  name: 'gcr.io/cloud-builders/git'
+  secretEnv: ['SSH_KEY']
+  entrypoint: 'bash'
+  args:
+  - '-c'
+  - |
+    mkdir -p /root/.ssh
+    printf '%s\n' "\$\$SSH_KEY" > /root/.ssh/id_github
+    chmod 600 /root/.ssh/id_github
+    cat <<SSHEOF > /root/.ssh/config
+    Host ${GIT_SERVER_IP}
+      HostName ${GIT_SERVER_IP}
+      Port ${GITEA_SSH_PORT}
+      User git
+      IdentityFile /root/.ssh/id_github
+      StrictHostKeyChecking no
+      UserKnownHostsFile /dev/null
+    SSHEOF
+  volumes:
+  - name: 'ssh'
+    path: /root/.ssh
+- id: 'Update candidate manifest'
+  name: 'gcr.io/cloud-builders/git'
+  entrypoint: 'bash'
+  args:
+  - '-c'
+  - |
+    git clone ${GITEA_SSH_ENV_URL}/${GITEA_USER}/hello-cloudbuild-env.git env-repo
+    cd env-repo
+    git checkout candidate
+    sed -e "s|GOOGLE_CLOUD_PROJECT|${PROJECT_ID}|g" \
+        -e "s|\\\${PROJECT_ID}|${PROJECT_ID}|g" \
+        -e "s|REGION|${REGION}|g" \
+        -e "s|\\\${_REGION}|${REGION}|g" \
+        -e "s|COMMIT_SHA|\${_TAG}|g" \
+        -e "s|\\\${SHORT_SHA}|\${_TAG}|g" \
+        -e "s|gcr.io/${PROJECT_ID}/hello-cloudbuild|${IMAGE_REPO}|g" \
+        /workspace/kubernetes.yaml.tpl > kubernetes.yaml
+    git config user.email "cloudbuild@gserviceaccount.com"
+    git config user.name "Cloud Build"
+    git add kubernetes.yaml
+    git commit -m "Update image tag to \$\{_TAG}" --allow-empty
+    git push origin candidate --force
+  volumes:
+  - name: 'ssh'
+    path: /root/.ssh
+substitutions:
+  _TAG: '${CI_SHA}'
+availableSecrets:
+  secretManager:
+  - versionName: projects/${PROJECT_ID}/secrets/ssh_key_secret/versions/latest
+    env: 'SSH_KEY'
+options:
+  logging: CLOUD_LOGGING_ONLY
+EOF
+
 git add cloudbuild.yaml
-git commit -m "Trigger CD pipeline" --allow-empty
+git commit -m "Enable CD manifest update in cloudbuild.yaml" --allow-empty
 git push origin main
 
-FULL_SHA=$(git rev-parse HEAD)
-SHORT_SHA=$(git rev-parse --short=7 HEAD)
-CI_CD_SUBS=$(build_subs "cloudbuild.yaml" "$FULL_SHA" "$SHORT_SHA" "main")
-if [[ -n "$CI_CD_SUBS" ]]; then
-  gcloud builds submit --config=cloudbuild.yaml --substitutions="$CI_CD_SUBS" .
-else
-  gcloud builds submit --config=cloudbuild.yaml .
-fi
+CD_SHA=$(git rev-parse --short=7 HEAD)
+gcloud builds submit --config=cloudbuild.yaml --substitutions="_TAG=${CD_SHA}" .
 
-# Pull generated manifest from candidate branch in hello-cloudbuild-env and run CD deployment build
+# Pull updated manifest from candidate branch in hello-cloudbuild-env and run CD deployment build
 cd "$HOME/hello-cloudbuild-env"
-git pull "$ENV_REMOTE" candidate --rebase 2>/dev/null || git pull "$ENV_REMOTE" candidate --no-edit || true
-ENV_SHA=$(git rev-parse HEAD)
-ENV_SHORT_SHA=$(git rev-parse --short=7 HEAD)
-CD_SUBS=$(build_subs "cloudbuild.yaml" "$ENV_SHA" "$ENV_SHORT_SHA" "candidate")
-if [[ -n "$CD_SUBS" ]]; then
-  gcloud builds submit --config=cloudbuild.yaml --substitutions="$CD_SUBS" . || kubectl apply -f kubernetes.yaml
-else
-  gcloud builds submit --config=cloudbuild.yaml . || kubectl apply -f kubernetes.yaml
-fi
+git pull origin candidate --rebase
+gcloud builds submit --config=cloudbuild.yaml .
 
 echo ""
 echo "=== GSP1077 Complete! Click 'Check my progress' on all 5 checkpoints. ==="
