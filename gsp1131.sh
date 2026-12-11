@@ -17,9 +17,9 @@ echo "Project: $PROJECT_ID | Region: $REGION"
 
 gcloud config set compute/region "$REGION" --quiet
 
-# 2. Enable Artifact Registry API
-echo "[1/5] Enabling Artifact Registry API..."
-gcloud services enable artifactregistry.googleapis.com --quiet
+# 2. Enable Artifact Registry API (skip if pre-enabled / restricted IAM)
+echo "[1/5] Checking Artifact Registry API..."
+gcloud services enable artifactregistry.googleapis.com --quiet 2>/dev/null || echo "API already enabled or managed by lab, continuing..."
 
 # 3. Create private Docker repository
 echo "[2/5] Creating Docker repository (example-docker-repo)..."
