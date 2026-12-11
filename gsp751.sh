@@ -186,3 +186,4 @@ gcloud storage buckets add-iam-policy-binding "gs://${PROJECT_ID}-website" \
   --role="roles/storage.objectViewer"
 
 echo "Static website live at: https://storage.cloud.google.com/${PROJECT_ID}-website/index.html"
+echo "Verify all lab progress checkpoints BEFORE running destroy!"
