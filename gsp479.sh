@@ -5,7 +5,7 @@ echo "=== GSP479: Google Kubernetes Engine Security: Binary Authorization ==="
 
 # 1. Detect, validate, or prompt for ZONE and derive REGION
 is_valid_zone() {
-  [[ "$1" =~ ^[a-z]+-[a-z0-9]+-[a-z]$ ]]
+  [[ "$1" =~ ^[a-z]+-[a-z0-9]+-[a-z]$ && "$1" != google-compute-* ]]
 }
 
 CANDIDATE_ZONE="${ZONE:-}"
@@ -13,7 +13,7 @@ if ! is_valid_zone "$CANDIDATE_ZONE"; then
   CANDIDATE_ZONE=$(gcloud config get-value compute/zone 2>/dev/null || true)
 fi
 if ! is_valid_zone "$CANDIDATE_ZONE"; then
-  CANDIDATE_ZONE=$(gcloud compute project-info describe --format="value(commonInstanceMetadata.items)" 2>/dev/null | grep -oE '[a-z]+-[a-z0-9]+-[a-z]' | head -n 1 || true)
+  CANDIDATE_ZONE=$(gcloud compute project-info describe --format="value(commonInstanceMetadata.items.filter(key:google-compute-default-zone).value)" 2>/dev/null || true)
 fi
 while ! is_valid_zone "$CANDIDATE_ZONE"; do
   read -rp "Enter your lab ZONE (e.g., us-central1-a): " CANDIDATE_ZONE
@@ -52,13 +52,13 @@ if ! gcloud container clusters describe my-cluster-1 --zone="$ZONE" &>/dev/null;
     ZONE="$ZONE" REGION="$REGION" bash ./create.sh -c my-cluster-1 || \
       gcloud container clusters create my-cluster-1 \
         --zone="$ZONE" \
-        --enable-binauthz \
+        --binauthz-evaluation-mode=PROJECT_SINGLETON_POLICY_ENFORCE \
         --num-nodes=2 \
         --quiet
   else
     gcloud container clusters create my-cluster-1 \
       --zone="$ZONE" \
-      --enable-binauthz \
+      --binauthz-evaluation-mode=PROJECT_SINGLETON_POLICY_ENFORCE \
       --num-nodes=2 \
       --quiet
   fi
@@ -76,7 +76,7 @@ docker tag nginx:latest "gcr.io/${PROJECT_ID}/nginx:latest"
 docker push "gcr.io/${PROJECT_ID}/nginx:latest"
 
 DIGEST=$(gcloud container images describe "gcr.io/${PROJECT_ID}/nginx:latest" --format='get(image_summary.digest)')
-IMAGE_PATH="gcr.io/${PROJECT_ID}/nginx@${DIGEST}"
+IMAGE_PATH="gcr.io/${PROJECT_ID}/nginx${DIGEST}"
 echo "Image digest URI: $IMAGE_PATH"
 
 # 6. Create Container Analysis Note, GPG key, and Binary Authorization Attestor
@@ -162,7 +162,7 @@ metadata:
 spec:
   containers:
   - name: nginx
-    image: "${IMAGE_PATH}"
+    image: "$IMAGE_PATH"
     ports:
     - containerPort: 80
 EOF
