@@ -5,19 +5,21 @@ echo "=== GSP233: Getting Started with Cloud KMS ==="
 
 PROJECT_ID=$(gcloud config get-value project)
 USER_EMAIL=$(gcloud config get-value account)
-BUCKET_NAME="${PROJECT_ID}-enron_corpus"
 KEYRING_NAME="test"
 CRYPTOKEY_NAME="qwiklab"
 
-echo "Project: $PROJECT_ID | Account: $USER_EMAIL | Bucket: $BUCKET_NAME"
-
-# 1. Create Cloud Storage bucket
-echo "[1/6] Creating Cloud Storage bucket..."
-if ! gsutil ls -b "gs://${BUCKET_NAME}" &>/dev/null; then
-  gsutil mb "gs://${BUCKET_NAME}"
+# 1. Detect pre-created bucket or create one if permitted
+echo "[1/6] Checking Cloud Storage bucket..."
+EXISTING_BUCKET=$(gsutil ls 2>/dev/null | head -n 1 | sed 's|gs://||; s|/||' || true)
+if [[ -n "$EXISTING_BUCKET" ]]; then
+  BUCKET_NAME="$EXISTING_BUCKET"
+  echo "Using pre-created bucket: gs://${BUCKET_NAME}"
 else
-  echo "Bucket gs://${BUCKET_NAME} already exists, skipping."
+  BUCKET_NAME="${PROJECT_ID}-enron_corpus"
+  gsutil mb "gs://${BUCKET_NAME}"
 fi
+
+echo "Project: $PROJECT_ID | Account: $USER_EMAIL | Bucket: $BUCKET_NAME"
 
 # 2. Enable Cloud KMS API (non-fatal if pre-enabled / restricted IAM)
 echo "[2/6] Checking Cloud KMS API..."
