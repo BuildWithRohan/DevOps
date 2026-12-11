@@ -46,9 +46,52 @@ fi
 # 5. Work directly in $HOME so ~/main.tf and ~/terraform.tfstate match lab grader expectations
 cd "${HOME}"
 
-write_main_tf() {
-  local disk_image="$1"
-  cat <<EOF > "${HOME}/main.tf"
+# Stage 1: Create initial resources in Terraform (30 pts)
+cat <<EOF > "${HOME}/main.tf"
+terraform {
+  required_providers {
+    google = {
+      source  = "hashicorp/google"
+      version = "~> 6.0"
+    }
+  }
+}
+
+provider "google" {
+  project = "${PROJECT_ID}"
+  region  = "${REGION}"
+  zone    = "${ZONE}"
+}
+
+resource "google_compute_network" "vpc_network" {
+  name                    = "terraform-network"
+  auto_create_subnetworks = true
+}
+
+resource "google_compute_instance" "vm_instance" {
+  name         = "terraform-instance"
+  machine_type = "e2-micro"
+  zone         = "${ZONE}"
+
+  boot_disk {
+    initialize_params {
+      image = "debian-cloud/debian-12"
+    }
+  }
+
+  network_interface {
+    network = google_compute_network.vpc_network.self_link
+    access_config {
+    }
+  }
+}
+EOF
+
+/usr/local/bin/terraform init -input=false
+/usr/local/bin/terraform apply -auto-approve -input=false
+
+# Stage 2: Change the infrastructure — add tags + static external IP on debian-12 (20 pts)
+cat <<EOF > "${HOME}/main.tf"
 terraform {
   required_providers {
     google = {
@@ -82,7 +125,64 @@ resource "google_compute_instance" "vm_instance" {
 
   boot_disk {
     initialize_params {
-      image = "${disk_image}"
+      image = "debian-cloud/debian-12"
+    }
+  }
+
+  network_interface {
+    network = google_compute_network.vpc_network.self_link
+    access_config {
+      nat_ip = google_compute_address.vm_static_ip.address
+    }
+  }
+}
+EOF
+
+/usr/local/bin/terraform apply -auto-approve -input=false
+
+# Stage 3A: Make destructive changes — swap boot disk image to cos-cloud/cos-stable (10 pts)
+sed -i 's|debian-cloud/debian-12|cos-cloud/cos-stable|g' "${HOME}/main.tf"
+/usr/local/bin/terraform apply -auto-approve -input=false
+
+# Stage 3B: Make destructive changes — destroy infrastructure (10 pts)
+/usr/local/bin/terraform destroy -auto-approve -input=false
+
+# Stage 4: Recreate full stack with resource dependencies & bucket-dependent instance (30 pts)
+cat <<EOF > "${HOME}/main.tf"
+terraform {
+  required_providers {
+    google = {
+      source  = "hashicorp/google"
+      version = "~> 6.0"
+    }
+  }
+}
+
+provider "google" {
+  project = "${PROJECT_ID}"
+  region  = "${REGION}"
+  zone    = "${ZONE}"
+}
+
+resource "google_compute_network" "vpc_network" {
+  name                    = "terraform-network"
+  auto_create_subnetworks = true
+}
+
+resource "google_compute_address" "vm_static_ip" {
+  name   = "terraform-static-ip"
+  region = "${REGION}"
+}
+
+resource "google_compute_instance" "vm_instance" {
+  name         = "terraform-instance"
+  machine_type = "e2-micro"
+  zone         = "${ZONE}"
+  tags         = ["web", "dev"]
+
+  boot_disk {
+    initialize_params {
+      image = "cos-cloud/cos-stable"
     }
   }
 
@@ -127,20 +227,12 @@ resource "google_compute_instance" "another_instance" {
   ]
 }
 EOF
-}
 
-# 6. Initial apply with debian-12
-write_main_tf "debian-cloud/debian-12"
-/usr/local/bin/terraform init -input=false
-/usr/local/bin/terraform validate
 /usr/local/bin/terraform apply -auto-approve -input=false
 
-# 7. Destructive change checkpoint: switch vm_instance boot image to cos-cloud/cos-stable
-write_main_tf "cos-cloud/cos-stable"
-/usr/local/bin/terraform apply -auto-approve -input=false
-
-# 8. Verify created resources
+# 6. Verify created resources
+echo "--- Compute Instances ---"
 gcloud compute instances list --project="${PROJECT_ID}" \
   --format="table(name,zone.basename(),machineType.basename(),networkInterfaces[0].accessConfigs[0].natIP,tags.items,status)"
 
-echo "Done! Click 'Check my progress' on all checkpoints in the lab instructions."
+echo "Done! Click 'Check my progress' on all 5 checkpoints."
