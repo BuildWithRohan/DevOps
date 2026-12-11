@@ -21,31 +21,33 @@ gcloud config set compute/region "$REGION" --quiet
 gcloud config set compute/zone "$ZONE" --quiet
 
 # 2. Enable required APIs
-echo "[1/6] Enabling APIs..."
+echo "[1/7] Enabling APIs..."
 gcloud services enable \
   cloudresourcemanager.googleapis.com \
   container.googleapis.com \
   artifactregistry.googleapis.com \
   containerregistry.googleapis.com \
   containerscanning.googleapis.com \
-  --quiet
+  --quiet 2>/dev/null || echo "APIs already enabled or managed by lab, continuing..."
 
 # 3. Clone sample repository
-echo "[2/6] Cloning cloud-code-samples..."
+echo "[2/7] Cloning cloud-code-samples..."
 if [[ ! -d "$HOME/cloud-code-samples" ]]; then
   git clone https://github.com/GoogleCloudPlatform/cloud-code-samples/ "$HOME/cloud-code-samples"
 fi
 
-# 4. Create GKE cluster (if not already present)
-echo "[3/6] Creating GKE cluster (container-dev-cluster)..."
+# 4. Create GKE cluster (if not already present) & fetch credentials
+echo "[3/7] Creating GKE cluster (container-dev-cluster)..."
 if ! gcloud container clusters describe container-dev-cluster --zone="$ZONE" &>/dev/null; then
   gcloud container clusters create container-dev-cluster --zone="$ZONE" --quiet
 else
   echo "Cluster container-dev-cluster already exists, skipping."
 fi
 
+gcloud container clusters get-credentials container-dev-cluster --zone="$ZONE" --quiet
+
 # 5. Task 2: Create Docker repo, build and push image
-echo "[4/6] Creating Docker repository and pushing image..."
+echo "[4/7] Creating Docker repository and pushing image..."
 if ! gcloud artifacts repositories describe container-dev-repo --location="$REGION" &>/dev/null; then
   gcloud artifacts repositories create container-dev-repo \
     --repository-format=docker \
@@ -61,8 +63,13 @@ IMAGE_URI="${REGION}-docker.pkg.dev/${PROJECT_ID}/container-dev-repo/java-hello-
 docker build -t "$IMAGE_URI" .
 docker push "$IMAGE_URI"
 
-# 6. Task 4: Create Maven repo, configure pom.xml, and deploy
-echo "[5/6] Creating Maven repository..."
+# 6. Task 3: Integration with Cloud Code (Skaffold deploy to GKE)
+echo "[5/7] Deploying application to GKE via Skaffold (Cloud Code integration)..."
+sed -i "s/It's running!/It's updated!/g" src/main/java/cloudcode/helloworld/web/HelloWorldController.java
+skaffold run --default-repo="${REGION}-docker.pkg.dev/${PROJECT_ID}/container-dev-repo"
+
+# 7. Task 4: Create Maven repo, configure pom.xml, and deploy
+echo "[6/7] Creating Maven repository..."
 if ! gcloud artifacts repositories describe container-dev-java-repo --location="$REGION" &>/dev/null; then
   gcloud artifacts repositories create container-dev-java-repo \
     --repository-format=maven \
@@ -79,7 +86,7 @@ if [[ ! -f "$HOME/.config/gcloud/application_default_credentials.json" ]]; then
   gcloud auth application-default login
 fi
 
-echo "[6/6] Updating pom.xml and running mvn deploy..."
+echo "[7/7] Updating pom.xml and running mvn deploy..."
 MVN_SETTINGS=$(gcloud artifacts print-settings mvn \
   --repository=container-dev-java-repo \
   --location="$REGION")
