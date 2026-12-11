@@ -10,6 +10,14 @@ fi
 
 echo "Project: $PROJECT_ID | Region: $REGION"
 
+# 0. Install Terraform if the real binary is not present
+if ! terraform version >/dev/null 2>&1; then
+  echo "Installing Terraform..."
+  wget -qO - https://apt.releases.hashicorp.com/gpg | sudo gpg --dearmor --yes -o /usr/share/keyrings/hashicorp-archive-keyring.gpg
+  echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/hashicorp-archive-keyring.gpg] https://apt.releases.hashicorp.com $(grep -oP '(?<=UBUNTU_CODENAME=).*' /etc/os-release || lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/hashicorp.list
+  sudo apt-get update -qq && sudo apt-get install -y -qq terraform
+fi
+
 # 1. Clone the HashiCorp Learn Terraform Modules repository
 rm -rf learn-terraform-modules
 git clone https://github.com/hashicorp/learn-terraform-modules.git
@@ -21,7 +29,7 @@ terraform {
   required_providers {
     google = {
       source  = "hashicorp/google"
-      version = "3.55.0"
+      version = "~> 5.0"
     }
   }
 }
@@ -74,7 +82,7 @@ EOF
 cat << 'EOF' > outputs.tf
 output "bucket-name" {
   description = "Bucket names."
-  value       = "module.gcs-static-website-bucket.bucket"
+  value       = module.gcs-static-website-bucket.bucket.name
 }
 EOF
 
@@ -172,8 +180,10 @@ cd ~
 curl -sO https://raw.githubusercontent.com/hashicorp/learn-terraform-modules/master/modules/gcs-static-website-bucket/www/index.html
 curl -sO https://raw.githubusercontent.com/hashicorp/learn-terraform-modules/master/modules/gcs-static-website-bucket/www/404.html
 
-gsutil cp *.html "gs://${PROJECT_ID}-website"
-gsutil iam ch allUsers:objectViewer "gs://${PROJECT_ID}-website"
+gcloud storage cp index.html 404.html "gs://${PROJECT_ID}-website/"
+gcloud storage buckets add-iam-policy-binding "gs://${PROJECT_ID}-website" \
+  --member="allUsers" \
+  --role="roles/storage.objectViewer"
 
 echo "Static website live at: https://storage.cloud.google.com/${PROJECT_ID}-website/index.html"
 echo "Verify all lab progress checkpoints BEFORE running destroy!"
