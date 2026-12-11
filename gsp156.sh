@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# 1. Resolve active project ID
+PROJECT_ID="$(gcloud config get-value project 2>/dev/null || true)"
+if [[ -z "${PROJECT_ID}" || "${PROJECT_ID}" == "(unset)" ]]; then
+  echo "ERROR: No active GCP project set. Run 'gcloud config set project <PROJECT_ID>' first."
+  exit 1
+fi
+
+# 2. Resolve dynamic zone (metadata -> project metadata -> gcloud config -> fallback)
+ZONE="$(gcloud compute project-info describe --project="${PROJECT_ID}" \
+  --format='value(commonInstanceMetadata.items[key=google-compute-default-zone].value)' 2>/dev/null || true)"
+if [[ -z "${ZONE}" ]]; then
+  ZONE="$(gcloud config get-value compute/zone 2>/dev/null || true)"
+fi
+if [[ -z "${ZONE}" || "${ZONE}" == "(unset)" ]]; then
+  echo "WARNING: Default zone not found in project metadata. Falling back to us-central1-a."
+  ZONE="us-central1-a"
+fi
+
+REGION="${ZONE%-*}"
+
+echo "=============================================="
+echo " GSP156: Terraform Fundamentals"
+echo " Project : ${PROJECT_ID}"
+echo " Region  : ${REGION}"
+echo " Zone    : ${ZONE}"
+echo "=============================================="
+
+# 3. Ensure Compute Engine API is enabled and Terraform is available
+gcloud services enable compute.googleapis.com --project="${PROJECT_ID}" --quiet
+gcloud config set compute/region "${REGION}" --quiet
+gcloud config set compute/zone "${ZONE}" --quiet
+
+if ! command -v terraform >/dev/null 2>&1; then
+  echo "Installing Terraform..."
+  sudo apt-get update -y
+  sudo apt-get install -y wget unzip
+  TF_VERSION="1.10.5"
+  wget -q "https://releases.hashicorp.com/terraform/${TF_VERSION}/terraform_${TF_VERSION}_linux_amd64.zip" -O /tmp/terraform.zip
+  sudo unzip -o /tmp/terraform.zip -d /usr/local/bin/
+  rm -f /tmp/terraform.zip
+fi
+
+terraform -version
+
+# 4. Create Terraform working directory and instance.tf matching the updated lab spec
+WORK_DIR="${HOME}/gsp156-terraform"
+mkdir -p "${WORK_DIR}"
+cd "${WORK_DIR}"
+
+cat <<EOF > instance.tf
+terraform {
+  required_providers {
+    google = {
+      source  = "hashicorp/google"
+      version = "~> 6.0"
+    }
+  }
+}
+
+provider "google" {
+  project = "${PROJECT_ID}"
+  region  = "${REGION}"
+  zone    = "${ZONE}"
+}
+
+resource "google_compute_instance" "default" {
+  project      = "${PROJECT_ID}"
+  zone         = "${ZONE}"
+  name         = "terraform"
+  machine_type = "e2-medium"
+
+  boot_disk {
+    initialize_params {
+      image = "debian-cloud/debian-12"
+    }
+  }
+
+  network_interface {
+    network = "default"
+    access_config {
+    }
+  }
+}
+EOF
+
+# 5. Initialize, validate, and apply
+terraform init -input=false
+terraform validate
+terraform plan -input=false
+terraform apply -auto-approve -input=false
+
+# 6. Verify VM creation
+gcloud compute instances describe terraform \
+  --project="${PROJECT_ID}" \
+  --zone="${ZONE}" \
+  --format="table(name,zone.basename(),machineType.basename(),status)"
+
+echo "Done! Click 'Check my progress' in the lab instructions."
