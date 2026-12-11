@@ -43,14 +43,12 @@ fi
 
 /usr/local/bin/terraform -version
 
-# 5. Create Terraform working directory and write main.tf
-WORK_DIR="${HOME}/gsp750-terraform"
-mkdir -p "${WORK_DIR}"
-cd "${WORK_DIR}"
+# 5. Work directly in $HOME so ~/main.tf and ~/terraform.tfstate match lab grader expectations
+cd "${HOME}"
 
 write_main_tf() {
   local disk_image="$1"
-  cat <<EOF > main.tf
+  cat <<EOF > "${HOME}/main.tf"
 terraform {
   required_providers {
     google = {
@@ -135,23 +133,14 @@ EOF
 write_main_tf "debian-cloud/debian-12"
 /usr/local/bin/terraform init -input=false
 /usr/local/bin/terraform validate
-/usr/local/bin/terraform plan -input=false
 /usr/local/bin/terraform apply -auto-approve -input=false
 
-# 7. Destructive change checkpoint: modify main.tf disk image to ubuntu-2404-lts-amd64 and apply
-write_main_tf "ubuntu-os-cloud/ubuntu-2404-lts-amd64"
-/usr/local/bin/terraform plan -input=false
+# 7. Destructive change checkpoint: switch vm_instance boot image to cos-cloud/cos-stable
+write_main_tf "cos-cloud/cos-stable"
 /usr/local/bin/terraform apply -auto-approve -input=false
 
 # 8. Verify created resources
-echo "--- Compute Instances ---"
 gcloud compute instances list --project="${PROJECT_ID}" \
   --format="table(name,zone.basename(),machineType.basename(),networkInterfaces[0].accessConfigs[0].natIP,tags.items,status)"
-
-echo "--- VPC Networks ---"
-gcloud compute networks list --project="${PROJECT_ID}" --filter="name=terraform-network"
-
-echo "--- Storage Buckets ---"
-gcloud storage buckets list --project="${PROJECT_ID}" --filter="name=${PROJECT_ID}-tf-bucket"
 
 echo "Done! Click 'Check my progress' on all checkpoints in the lab instructions."
