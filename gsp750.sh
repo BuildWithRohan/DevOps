@@ -138,8 +138,8 @@ write_main_tf "debian-cloud/debian-12"
 /usr/local/bin/terraform plan -input=false
 /usr/local/bin/terraform apply -auto-approve -input=false
 
-# 7. Destructive change checkpoint: modify main.tf disk image to ubuntu-2404-lts and apply
-write_main_tf "ubuntu-os-cloud/ubuntu-2404-lts"
+# 7. Destructive change checkpoint: modify main.tf disk image to ubuntu-2404-lts-amd64 and apply
+write_main_tf "ubuntu-os-cloud/ubuntu-2404-lts-amd64"
 /usr/local/bin/terraform plan -input=false
 /usr/local/bin/terraform apply -auto-approve -input=false
 
