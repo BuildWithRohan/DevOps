@@ -1,0 +1,155 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+echo "=== GSP479: Google Kubernetes Engine Security: Binary Authorization ==="
+
+# 1. Detect or prompt for ZONE and derive REGION
+ZONE="${ZONE:-$(gcloud config get-value compute/zone 2>/dev/null || true)}"
+if [[ -z "$ZONE" || "$ZONE" == "(unset)" ]]; then
+  ZONE=$(gcloud compute project-info describe --format="value(commonInstanceMetadata.items[google-compute-default-zone])" 2>/dev/null || true)
+fi
+if [[ -z "$ZONE" ]]; then
+  read -rp "Enter your lab ZONE (e.g., us-central1-a): " ZONE
+fi
+REGION="${ZONE%-*}"
+PROJECT_ID=$(gcloud config get-value project)
+PROJECT_NUMBER=$(gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)')
+
+echo "Project: $PROJECT_ID ($PROJECT_NUMBER) | Region: $REGION | Zone: $ZONE"
+
+gcloud config set compute/region "$REGION" --quiet
+gcloud config set compute/zone "$ZONE" --quiet
+
+# 2. Copy lab resources
+echo "[1/7] Copying GSP479 resources..."
+gcloud storage cp -r gs://spls/gke-binary-auth/* "$HOME/"
+cd "$HOME/gke-binary-auth-demo"
+
+# 3. Enable required APIs (non-fatal if pre-enabled)
+echo "[2/7] Checking required APIs..."
+gcloud services enable \
+  container.googleapis.com \
+  binaryauthorization.googleapis.com \
+  containeranalysis.googleapis.com \
+  --quiet 2>/dev/null || echo "APIs already enabled or managed by lab, continuing..."
+
+# 4. Deploy Binary Authorization-enabled GKE cluster
+echo "[3/7] Creating GKE cluster (my-cluster-1)..."
+if ! gcloud container clusters describe my-cluster-1 --zone="$ZONE" &>/dev/null; then
+  if [[ -f ./create.sh ]]; then
+    sed -i "s/us-central1-a/${ZONE}/g" create.sh 2>/dev/null || true
+    ./create.sh -c my-cluster-1
+  else
+    gcloud container clusters create my-cluster-1 \
+      --zone="$ZONE" \
+      --enable-binauthz \
+      --num-nodes=2 \
+      --quiet
+  fi
+else
+  echo "Cluster my-cluster-1 already exists, skipping."
+fi
+
+gcloud container clusters get-credentials my-cluster-1 --zone="$ZONE" --quiet
+
+# 5. Build and push private nginx image to GCR
+echo "[4/7] Pushing private nginx image to gcr.io/${PROJECT_ID}/nginx:latest..."
+gcloud auth configure-docker gcr.io --quiet
+docker pull nginx:latest
+docker tag nginx:latest "gcr.io/${PROJECT_ID}/nginx:latest"
+docker push "gcr.io/${PROJECT_ID}/nginx:latest"
+
+DIGEST=$(gcloud container images describe "gcr.io/${PROJECT_ID}/nginx:latest" --format='get(image_summary.digest)')
+IMAGE_PATH="gcr.io/${PROJECT_ID}/nginx@${DIGEST}"
+echo "Image digest URI: $IMAGE_PATH"
+
+# 6. Create Container Analysis Note, GPG key, and Binary Authorization Attestor
+echo "[5/7] Creating Container Analysis note and attestor (test-attestor)..."
+NOTE_ID="test-attestor-note"
+ATTESTOR_ID="test-attestor"
+ATTESTOR_EMAIL="test-attestor@example.com"
+
+curl -s -X POST \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $(gcloud auth print-access-token)" \
+  -H "X-Goog-User-Project: ${PROJECT_ID}" \
+  --data-binary @- \
+  "https://containeranalysis.googleapis.com/v1/projects/${PROJECT_ID}/notes/?noteId=${NOTE_ID}" <<EOF >/dev/null || true
+{
+  "name": "projects/${PROJECT_ID}/notes/${NOTE_ID}",
+  "attestation": {
+    "hint": {
+      "human_readable_name": "Attestor Note"
+    }
+  }
+}
+EOF
+
+# Generate GPG key non-interactively if not already present
+if ! gpg --list-keys "$ATTESTOR_EMAIL" &>/dev/null; then
+  gpg --batch --passphrase '' --quick-gen-key "$ATTESTOR_EMAIL" default default never
+fi
+
+PGP_FINGERPRINT=$(gpg --list-keys --with-colons "$ATTESTOR_EMAIL" | awk -F: '/^fpr:/ {print $10; exit}')
+gpg --armor --export "$ATTESTOR_EMAIL" > "$HOME/generated-key.pgp"
+
+if ! gcloud container binauthz attestors describe "$ATTESTOR_ID" &>/dev/null; then
+  gcloud container binauthz attestors create "$ATTESTOR_ID" \
+    --attestation-authority-note="$NOTE_ID" \
+    --attestation-authority-note-project="$PROJECT_ID"
+fi
+
+gcloud container binauthz attestors public-keys add \
+  --attestor="$ATTESTOR_ID" \
+  --pgp-public-key-file="$HOME/generated-key.pgp" 2>/dev/null || true
+
+# 7. Sign the container image and create the attestation
+echo "[6/7] Signing image and creating Binary Authorization attestation..."
+gcloud beta container binauthz create-signature-payload \
+  --artifact-url="$IMAGE_PATH" > "$HOME/generated_payload.json"
+
+gpg --local-user "$ATTESTOR_EMAIL" \
+  --armor \
+  --output "$HOME/generated_signature.pgp" \
+  --sign "$HOME/generated_payload.json"
+
+gcloud beta container binauthz attestations create \
+  --artifact-url="$IMAGE_PATH" \
+  --attestor="projects/${PROJECT_ID}/attestors/${ATTESTOR_ID}" \
+  --signature-file="$HOME/generated_signature.pgp" \
+  --public-key-id="$PGP_FINGERPRINT" 2>/dev/null || true
+
+# 8. Update Binary Authorization policy to require attestation and deploy signed pod
+echo "[7/7] Updating Binary Authorization policy and deploying signed pod..."
+cat <<EOF > "$HOME/policy.yaml"
+admissionWhitelistPatterns:
+- namePattern: gcr.io/google_containers/*
+- namePattern: gcr.io/google-containers/*
+- namePattern: k8s.gcr.io/*
+- namePattern: gke.gcr.io/*
+- namePattern: gcr.io/stackdriver-agents/*
+defaultAdmissionRule:
+  evaluationMode: REQUIRE_ATTESTATION
+  enforcementMode: ENFORCED_BLOCK_AND_AUDIT_LOG
+  requireAttestationsBy:
+  - projects/${PROJECT_ID}/attestors/${ATTESTOR_ID}
+name: projects/${PROJECT_ID}/policy
+EOF
+
+gcloud container binauthz policy import "$HOME/policy.yaml"
+
+cat <<EOF | kubectl apply -f -
+apiVersion: v1
+kind: Pod
+metadata:
+  name: nginx
+spec:
+  containers:
+  - name: nginx
+    image: "${IMAGE_PATH}"
+    ports:
+    - containerPort: 80
+EOF
+
+echo ""
+echo "=== GSP479 Complete! Verify your progress in the lab panel. ==="
