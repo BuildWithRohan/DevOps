@@ -8,10 +8,10 @@ if [ -z "$REGION" ]; then
   export REGION="us-central1"
 fi
 
-echo "Project: $PROJECT_ID \vert{} Region:$REGION"
+echo "Project: $PROJECT_ID | Region: $REGION"
 
-# 0. Install Terraform if the real binary is not present
-if ! terraform version >/dev/null 2>&1; then
+# 0. Install real Terraform binary (Cloud Shell's stub wrapper exits 0 without installing)
+if [ ! -f /usr/bin/terraform ]; then
   echo "Installing Terraform..."
   wget -qO - https://apt.releases.hashicorp.com/gpg | sudo gpg --dearmor --yes -o /usr/share/keyrings/hashicorp-archive-keyring.gpg
   echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/hashicorp-archive-keyring.gpg] https://apt.releases.hashicorp.com $(grep -oP '(?<=UBUNTU_CODENAME=).*' /etc/os-release || lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/hashicorp.list
@@ -63,19 +63,19 @@ cat << EOF > variables.tf
 variable "project_id" {
   description = "The ID of the project in which to provision resources."
   type        = string
-  default     = "${PROJECT_ID}"
+  default     = "\${PROJECT_ID}"
 }
 
 variable "region" {
   description = "The region in which to provision resources."
   type        = string
-  default     = "${REGION}"
+  default     = "\${REGION}"
 }
 
 variable "name" {
   description = "Name of the buckets to create."
   type        = string
-  default     = "${PROJECT_ID}-website"
+  default     = "\${PROJECT_ID}-website"
 }
 EOF
 
@@ -172,5 +172,17 @@ output "bucket" {
 EOF
 
 # 5. Initialize and apply the module configuration
-terraform init
-terraform apply
+/usr/bin/terraform init
+/usr/bin/terraform apply -auto-approve
+
+# 6. Upload static website files and make them publicly readable
+cd ~
+curl -sO https://raw.githubusercontent.com/hashicorp/learn-terraform-modules/master/modules/gcs-static-website-bucket/www/index.html
+curl -sO https://raw.githubusercontent.com/hashicorp/learn-terraform-modules/master/modules/gcs-static-website-bucket/www/404.html
+
+gcloud storage cp index.html 404.html "gs://\${PROJECT_ID}-website/"
+gcloud storage buckets add-iam-policy-binding "gs://\${PROJECT_ID}-website" \
+  --member="allUsers" \
+  --role="roles/storage.objectViewer"
+
+echo "Static website live at: https://storage.cloud.google.com/\${PROJECT_ID}-website/index.html"
