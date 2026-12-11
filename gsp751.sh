@@ -18,10 +18,11 @@ if [ ! -f /usr/bin/terraform ]; then
   sudo apt-get update -qq && sudo apt-get install -y -qq terraform
 fi
 
-# 1. Clone the HashiCorp Learn Terraform Modules repository
+# 1. Clone the HashiCorp Learn Terraform Modules repository and remove conflicting terraform.tf
 rm -rf learn-terraform-modules
 git clone https://github.com/hashicorp/learn-terraform-modules.git
 cd learn-terraform-modules
+rm -f terraform.tf
 
 # 2. Configure the GCS static website module in main.tf
 cat << 'EOF' > main.tf
