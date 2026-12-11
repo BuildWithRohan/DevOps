@@ -147,7 +147,7 @@ sed -i 's|debian-cloud/debian-12|cos-cloud/cos-stable|g' "${HOME}/main.tf"
 # Stage 3B: Make destructive changes — destroy infrastructure (10 pts)
 /usr/local/bin/terraform destroy -auto-approve -input=false
 
-# Stage 4: Recreate full stack with resource dependencies & bucket-dependent instance (30 pts)
+# Stage 4: Recreate full stack with debian-12 + resource dependencies & bucket-dependent instance (100/100 pts)
 cat <<EOF > "${HOME}/main.tf"
 terraform {
   required_providers {
@@ -182,7 +182,7 @@ resource "google_compute_instance" "vm_instance" {
 
   boot_disk {
     initialize_params {
-      image = "cos-cloud/cos-stable"
+      image = "debian-cloud/debian-12"
     }
   }
 
