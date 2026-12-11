@@ -63,19 +63,19 @@ cat << EOF > variables.tf
 variable "project_id" {
   description = "The ID of the project in which to provision resources."
   type        = string
-  default     = "\${PROJECT_ID}"
+  default     = "${PROJECT_ID}"
 }
 
 variable "region" {
   description = "The region in which to provision resources."
   type        = string
-  default     = "\${REGION}"
+  default     = "${REGION}"
 }
 
 variable "name" {
   description = "Name of the buckets to create."
   type        = string
-  default     = "\${PROJECT_ID}-website"
+  default     = "${PROJECT_ID}-website"
 }
 EOF
 
@@ -180,9 +180,9 @@ cd ~
 curl -sO https://raw.githubusercontent.com/hashicorp/learn-terraform-modules/master/modules/gcs-static-website-bucket/www/index.html
 curl -sO https://raw.githubusercontent.com/hashicorp/learn-terraform-modules/master/modules/gcs-static-website-bucket/www/404.html
 
-gcloud storage cp index.html 404.html "gs://\${PROJECT_ID}-website/"
-gcloud storage buckets add-iam-policy-binding "gs://\${PROJECT_ID}-website" \
+gcloud storage cp index.html 404.html "gs://${PROJECT_ID}-website/"
+gcloud storage buckets add-iam-policy-binding "gs://${PROJECT_ID}-website" \
   --member="allUsers" \
   --role="roles/storage.objectViewer"
 
-echo "Static website live at: https://storage.cloud.google.com/\${PROJECT_ID}-website/index.html"
+echo "Static website live at: https://storage.cloud.google.com/${PROJECT_ID}-website/index.html"
