@@ -28,7 +28,7 @@ echo " Region  : ${REGION}"
 echo " Zone    : ${ZONE}"
 echo "=============================================="
 
-# 3. Configure gcloud region/zone (skip services enable since Qwiklabs pre-enables APIs)
+# 3. Configure gcloud region/zone
 gcloud config set compute/region "${REGION}" --quiet || true
 gcloud config set compute/zone "${ZONE}" --quiet || true
 
@@ -43,12 +43,14 @@ fi
 
 /usr/local/bin/terraform -version
 
-# 5. Create Terraform working directory and final-state main.tf
+# 5. Create Terraform working directory and write main.tf
 WORK_DIR="${HOME}/gsp750-terraform"
 mkdir -p "${WORK_DIR}"
 cd "${WORK_DIR}"
 
-cat <<EOF > main.tf
+write_main_tf() {
+  local disk_image="$1"
+  cat <<EOF > main.tf
 terraform {
   required_providers {
     google = {
@@ -64,19 +66,19 @@ provider "google" {
   zone    = "${ZONE}"
 }
 
-# VPC Network (Task 1 & 2)
+# VPC Network
 resource "google_compute_network" "vpc_network" {
   name                    = "terraform-network"
   auto_create_subnetworks = true
 }
 
-# Static External IP (Task 3)
+# Static External IP
 resource "google_compute_address" "vm_static_ip" {
   name   = "terraform-static-ip"
   region = "${REGION}"
 }
 
-# Primary Compute Instance with Tags & Static IP (Tasks 2 & 3)
+# Primary Compute Instance with Tags, Static IP, and configurable boot disk image
 resource "google_compute_instance" "vm_instance" {
   name         = "terraform-instance"
   machine_type = "e2-micro"
@@ -85,7 +87,7 @@ resource "google_compute_instance" "vm_instance" {
 
   boot_disk {
     initialize_params {
-      image = "debian-cloud/debian-12"
+      image = "${disk_image}"
     }
   }
 
@@ -97,7 +99,7 @@ resource "google_compute_instance" "vm_instance" {
   }
 }
 
-# Cloud Storage Bucket for Explicit Dependency (Task 4)
+# Cloud Storage Bucket for Explicit Dependency
 resource "google_storage_bucket" "example_bucket" {
   name          = "${PROJECT_ID}-tf-bucket"
   location      = "US"
@@ -109,7 +111,7 @@ resource "google_storage_bucket" "example_bucket" {
   }
 }
 
-# Secondary Compute Instance depending on Bucket (Task 4)
+# Secondary Compute Instance depending on Bucket
 resource "google_compute_instance" "another_instance" {
   name         = "terraform-instance-2"
   machine_type = "e2-micro"
@@ -132,14 +134,21 @@ resource "google_compute_instance" "another_instance" {
   ]
 }
 EOF
+}
 
-# 6. Initialize, validate, plan, and apply
+# 6. Initial apply with debian-12
+write_main_tf "debian-cloud/debian-12"
 /usr/local/bin/terraform init -input=false
 /usr/local/bin/terraform validate
 /usr/local/bin/terraform plan -input=false
 /usr/local/bin/terraform apply -auto-approve -input=false
 
-# 7. Verify created resources
+# 7. Destructive change checkpoint: modify main.tf disk image to debian-11 and apply
+write_main_tf "debian-cloud/debian-11"
+/usr/local/bin/terraform plan -input=false
+/usr/local/bin/terraform apply -auto-approve -input=false
+
+# 8. Verify created resources
 echo "--- Compute Instances ---"
 gcloud compute instances list --project="${PROJECT_ID}" \
   --format="table(name,zone.basename(),machineType.basename(),networkInterfaces[0].accessConfigs[0].natIP,tags.items,status)"
