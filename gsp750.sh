@@ -66,19 +66,16 @@ provider "google" {
   zone    = "${ZONE}"
 }
 
-# VPC Network
 resource "google_compute_network" "vpc_network" {
   name                    = "terraform-network"
   auto_create_subnetworks = true
 }
 
-# Static External IP
 resource "google_compute_address" "vm_static_ip" {
   name   = "terraform-static-ip"
   region = "${REGION}"
 }
 
-# Primary Compute Instance with Tags, Static IP, and configurable boot disk image
 resource "google_compute_instance" "vm_instance" {
   name         = "terraform-instance"
   machine_type = "e2-micro"
@@ -99,7 +96,6 @@ resource "google_compute_instance" "vm_instance" {
   }
 }
 
-# Cloud Storage Bucket for Explicit Dependency
 resource "google_storage_bucket" "example_bucket" {
   name          = "${PROJECT_ID}-tf-bucket"
   location      = "US"
@@ -111,7 +107,6 @@ resource "google_storage_bucket" "example_bucket" {
   }
 }
 
-# Secondary Compute Instance depending on Bucket
 resource "google_compute_instance" "another_instance" {
   name         = "terraform-instance-2"
   machine_type = "e2-micro"
@@ -143,8 +138,8 @@ write_main_tf "debian-cloud/debian-12"
 /usr/local/bin/terraform plan -input=false
 /usr/local/bin/terraform apply -auto-approve -input=false
 
-# 7. Destructive change checkpoint: modify main.tf disk image to debian-11 and apply
-write_main_tf "debian-cloud/debian-11"
+# 7. Destructive change checkpoint: modify main.tf disk image to ubuntu-2404-lts and apply
+write_main_tf "ubuntu-os-cloud/ubuntu-2404-lts"
 /usr/local/bin/terraform plan -input=false
 /usr/local/bin/terraform apply -auto-approve -input=false
 
