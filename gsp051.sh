@@ -1,26 +1,8 @@
+cat << 'EOF' > gsp051.sh
 #!/usr/bin/env bash
 # =============================================================================
 #  GSP051 — Continuous Delivery with Jenkins in Kubernetes Engine (7-Task Lab)
-#  Automated runner for Google Cloud Skills Boost
 # =============================================================================
-#
-#  Task mapping (matches updated 7-task lab):
-#     task1  Download source code & create GKE cluster (jenkins-cd)
-#     task2  Install Jenkins via Helm, set RBAC & port-forward
-#     task3  Deploy sample app (production + canary)
-#     task4  Push code to git-server & configure Jenkins pipeline
-#     task5  Create & deploy development environment (new-feature branch)
-#     task6  Deploy canary release (canary branch)
-#     task7  Merge & deploy to production (master branch) + final verification
-#
-#  Usage:
-#     ./gsp051.sh                 # run all 7 tasks, skipping completed ones
-#     ./gsp051.sh --status        # show progress per task
-#     ./gsp051.sh --phase task4   # run a single task
-#     ./gsp051.sh --from task5    # resume from a specific task
-#     ./gsp051.sh --reset         # clear saved state and start fresh
-# =============================================================================
-
 set -uo pipefail
 
 VERSION="3.0.0"
@@ -39,7 +21,6 @@ LOG_FILE="$STATE_DIR/run.log"
 
 PHASES=(task1 task2 task3 task4 task5 task6 task7)
 
-# ---------------------------------------------------------------- pretty output
 if [ -t 1 ]; then
   C_RESET=$'\033[0m'; C_BOLD=$'\033[1m'; C_DIM=$'\033[2m'
   C_RED=$'\033[31m'; C_GREEN=$'\033[32m'; C_YELLOW=$'\033[33m'; C_BLUE=$'\033[34m'; C_CYAN=$'\033[36m'
@@ -64,16 +45,13 @@ banner() {
 
 phase_banner() { if [ -t 1 ]; then printf '\n%s\n' "${C_BOLD}████ $1${C_RESET}"; else printf '\n#### %s\n' "$1"; fi; }
 
-# ------------------------------------------------------------------- utilities
 mkdir -p "$STATE_DIR" 2>/dev/null || true
 : > "$LOG_FILE" 2>/dev/null || true
 
 have() { command -v "$1" >/dev/null 2>&1; }
-
 state_done() { [ -f "$STATE_DIR/done.$1" ]; }
 mark_done()  { : > "$STATE_DIR/done.$1"; }
 clear_state(){ rm -f "$STATE_DIR"/done.*; }
-
 phase_index() { local p=$1 i=0; for x in "${PHASES[@]}"; do [ "$x" = "$p" ] && { echo "$i"; return 0; }; i=$((i+1)); done; return 1; }
 
 ensure_tools() {
@@ -126,7 +104,6 @@ ensure_jenkins_pass() {
   [ -n "${JENKINS_PASS:-}" ] || die "Could not read Jenkins admin password from secret 'cd-jenkins'."
 }
 
-# ------------------------------------------------------------------ jenkins api
 jenkins_up() {
   ensure_jenkins_pass
   curl -sf -o /dev/null -u "$JENKINS_USER:$JENKINS_PASS" "$JENKINS_URL/api/json"
@@ -249,7 +226,6 @@ lb_version() {
   return 1
 }
 
-# ------------------------------------------------- Artifact Registry helpers
 ensure_artifact_repo() {
   local repo_name="${1:-my-repository}" loc="${2:-$REGION}"
   gcloud services enable artifactregistry.googleapis.com >/dev/null 2>&1 || true
@@ -283,9 +259,6 @@ detect_ar_config_from_jenkinsfile() {
   fi
 }
 
-# =============================================================================
-#  TASK 1 — Download source code and create the Kubernetes cluster
-# =============================================================================
 phase_task1() {
   phase_banner "Task 1 — Download source code & create Kubernetes cluster"
   detect_project; detect_zone
@@ -330,9 +303,6 @@ phase_task1() {
   mark_done task1
 }
 
-# =============================================================================
-#  TASK 2 — Install and connect to Jenkins
-# =============================================================================
 phase_task2() {
   phase_banner "Task 2 — Install and connect to Jenkins"
   detect_project; detect_zone
@@ -381,9 +351,6 @@ phase_task2() {
   mark_done task2
 }
 
-# =============================================================================
-#  TASK 3 — Deploy the sample application (production + canary)
-# =============================================================================
 phase_task3() {
   phase_banner "Task 3 — Deploy the sample application"
   cd "$HOME/continuous-deployment-on-kubernetes/sample-app" || die "sample-app missing — run --phase task1"
@@ -417,9 +384,6 @@ phase_task3() {
   mark_done task3
 }
 
-# =============================================================================
-#  TASK 4 — Create the Jenkins pipeline (Git push + Jenkins credentials/cloud/job)
-# =============================================================================
 discover_git_repo_url() {
   detect_project; detect_zone
   local git_zone="$ZONE" git_ip=""
@@ -514,7 +478,6 @@ def setSafe = { obj, String prop, Object value ->
   catch (Throwable t) { log << "WARN  ${prop}: ${t.message}" }
 }
 
-/* 1. Credential: Google Service Account from metadata (ID = PROJECT_ID) */
 try {
   if (Jenkins.get().pluginManager.getPlugin('google-oauth-plugin') == null) {
     log << 'WARN  google-oauth-plugin not installed'
@@ -570,7 +533,6 @@ try {
   log << "FAIL  credential: ${t.class.name}: ${t.message}"
 }
 
-/* 2. Kubernetes cloud */
 try {
   def jenkins = Jenkins.get()
   def existing = jenkins.clouds.find { cloudName == it.name }
@@ -593,7 +555,6 @@ try {
   log << "FAIL  cloud: ${t.class.name}: ${t.message}"
 }
 
-/* 3. Multibranch Pipeline job "sample-app" */
 def buildGitSource = { String remote ->
   def c = Class.forName('jenkins.plugins.git.GitSCMSource')
   def argsFor = { Class[] types ->
@@ -777,9 +738,6 @@ multibranch_xml() {
 XML
 }
 
-# =============================================================================
-#  TASK 5 — Create and deploy the development environment (new-feature branch)
-# =============================================================================
 phase_task5() {
   phase_banner "Task 5 — Create & deploy development environment (new-feature)"
   cd "$HOME/continuous-deployment-on-kubernetes/sample-app" || die "sample-app missing"
@@ -855,9 +813,6 @@ verify_dev_version() {
   return 1
 }
 
-# =============================================================================
-#  TASK 6 — Deploy a canary release
-# =============================================================================
 phase_task6() {
   phase_banner "Task 6 — Deploy a canary release"
   cd "$HOME/continuous-deployment-on-kubernetes/sample-app" || die "sample-app missing"
@@ -909,9 +864,6 @@ verify_canary_running() {
   return 1
 }
 
-# =============================================================================
-#  TASK 7 — Deploy to production + final checkpoint verification
-# =============================================================================
 phase_task7() {
   phase_banner "Task 7 — Deploy to production & verify checkpoints"
   cd "$HOME/continuous-deployment-on-kubernetes/sample-app" || die "sample-app missing"
@@ -997,12 +949,10 @@ verify_prod_version() {
       [ "$(lb_version 10)" = "2.0.0" ] || { sleep 5; continue 2; }
     done
     return 0
-  done  return 1
+  done
+  return 1
 }
 
-# =============================================================================
-#  Direct-deploy fallback (supports Artifact Registry and gcr.io)
-# =============================================================================
 fallback_deploy() {
   local target=$1 ns tag tmp
   detect_project; detect_zone
@@ -1052,9 +1002,6 @@ fallback_deploy() {
   return 0
 }
 
-# =============================================================================
-#  Driver
-# =============================================================================
 usage() {
   cat <<USAGE
 GSP051 — Continuous Delivery with Jenkins in Kubernetes Engine  (runner $VERSION)
@@ -1143,3 +1090,5 @@ main() {
 }
 
 main "$@"
+EOF
+chmod +x gsp051.sh && ./gsp051.sh
